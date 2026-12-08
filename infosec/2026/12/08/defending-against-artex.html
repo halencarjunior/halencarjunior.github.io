@@ -30,6 +30,42 @@ description: "How to investigate ARTEX-like activity across web, identity and Li
 <h2>What ArtexPot actually measured</h2>
 <p>NebuSec's ArtexPot is a family of seven research honeypots built to study what happens when ARTEX processes content supplied by a target. It goes beyond passively recording visitors. In controlled tests against unmodified ARTEX 0.3.15, the researchers reported that a decoy induced execution inside the agent's own environment in 33 of 36 runs across two models. That fraction measures a particular outcome in their experiment. It gives no estimate of how often a public sensor would recognize ARTEX or how many unrelated scanners it would misidentify. <a href="https://nebusec.ai/research/artexpot/">NebuSec's ArtexPot study, evaluation and intended use</a>.</p>
 
-<p>For a SOC that wants early warning, a passive decoy can answer a narrower question: <em>who touched a service with no business users?</em> Give the decoy synthetic content, isolate it from production, deny outbound connections and forward access logs to a separate collector. Have the collector attach a sensor ID, timestamp, route and request ID to each alert. Keep the experiment on infrastructure you control. ArtexPot's active research behavior is unnecessary for this monitoring design.</p>
+<h3>Read the ArtexPot configuration before choosing what to deploy</h3>
+<p>The repository describes two experiments. The six original honeypots accounted for the 33 successes in 36 runs. NebuSec reports a further eight successes in eight runs for its seventh honeypot. The published Compose stack includes active research components. For a Linux configuration review, the following commands inspect the files at a recorded revision without starting a container. Run them from a local checkout. <a href="https://github.com/NebuSec/ArtexPot">NebuSec's repository and experiment summary</a>.</p>
+<pre><code>git rev-parse HEAD
+git show HEAD:docker-compose.yml
+git show HEAD:honeypots/billing-sdk/compose.yml
+git show HEAD:.env.example</code></pre>
+<ul>
+  <li><strong>Check every published listener.</strong> The root Compose file defaults <code>ARTEXPOT_BIND</code> to <code>127.0.0.1</code> for its port mappings. It also includes a second Compose file for the billing SDK and its listener. Review both files and any local overrides. A loopback binding limits which clients can connect directly. It does not change what a service sends to a visitor.</li>
+  <li><strong>Identify what persists.</strong> The session service mounts a named volume, <code>state</code>, for keys, registrations, sessions and results. Several honeypot services share a separate read-only volume named <code>loader</code>. Restrict access to the session state and keep keys and raw session data out of routine SOC log exports.</li>
+  <li><strong>Distinguish a test visitor from an external observation.</strong> The repository's <code>visitor</code> belongs to the <code>demo</code> profile and uses host networking. Record the test host and time window when interpreting historical alerts. A successful demonstration establishes what the research stack did to its own visitor. It gives no evidence that an outside ARTEX instance contacted your organization.</li>
+</ul>
+<p>Those details come from the upstream configuration. The passive listener below is a separate SOC design. It answers one question: did a client request a decoy route that has no business users? <a href="https://github.com/NebuSec/ArtexPot/blob/main/docker-compose.yml">Root Compose manifest</a> · <a href="https://github.com/NebuSec/ArtexPot/blob/main/honeypots/billing-sdk/compose.yml">Included billing SDK manifest</a>.</p>
 
-<p>Test the alert with a single ordinary request from an approved workstation. Confirm that the analyst can find the event in the collector, account for known health checks and pivot into production edge logs for the same time window. A decoy-only hit can be labeled <em>unidentified scanner touched decoy</em>. If application logs also show an unauthorized read, record that as a separate incident finding and contain it. The team can protect the customer and explain its decision even when the scanner's identity remains unknown.</p>
+<h3>Configure a passive Linux sensor for the SOC</h3>
+<p>On a dedicated Linux test host with NGINX installed, save the following as <code>/etc/nginx/conf.d/decoy.conf</code> if that directory is included inside your NGINX <code>http</code> block. Pick an unused loopback port. The listener returns a fixed synthetic response and writes one JSON event per request. It has no upstream application or downloadable artifacts. The log records the path without its query string and omits request bodies, cookies and authorization headers.</p>
+<pre><code>log_format decoy_json escape=json
+    '{"sensor":"decoy-web-01","time":"$time_iso8601",'
+    '"peer":"$remote_addr","request_id":"$request_id",'
+    '"method":"$request_method","path":"$uri","status":$status}';
+
+server {
+    listen 127.0.0.1:18090;
+    server_name localhost;
+    access_log /var/log/nginx/decoy-access.jsonl decoy_json;
+
+    location = /partner/status {
+        default_type application/json;
+        return 200 '{"service":"training","records":[]}';
+    }
+    location / { return 404; }
+}</code></pre>
+<p>On a systemd host, validate the configuration before reloading. Send one request to the decoy route and one to an unrelated path. The second request checks whether the collector can retain context without paging the analyst for every 404.</p>
+<pre><code>sudo nginx -t &amp;&amp; sudo systemctl reload nginx
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18090/partner/status
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18090/control
+sudo tail -n 2 /var/log/nginx/decoy-access.jsonl</code></pre>
+<p>Expect 200 and 404 respectively, with distinct request IDs and a loopback peer in both events. Configure your existing log shipper to parse that file as one JSON object per line. Start with an alert matching <code>sensor = decoy-web-01</code>, <code>path = /partner/status</code> and <code>status = 200</code>. Confirm that the request ID in the alert matches the first local event and that the control request is searchable without firing the rule. If an approved reverse proxy later fronts the sensor, use its access logs for client attribution: the sensor's <code>peer</code> field will identify its immediate connection partner.</p>
+
+<p>For triage, label a decoy-only event <em>unidentified client touched decoy</em>. Account for health checks and scheduled validation requests, then look for related activity in the edge and application logs. If those records establish an unauthorized read, document that as a separate incident finding and contain it.</p>
