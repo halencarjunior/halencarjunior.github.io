@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ page.title | escape }} | bt0's Security Blog</title>
+  <meta name="description" content="{{ page.description | escape }}">
+  <meta name="author" content="{{ page.author | escape }}">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/css/modern-template.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="shell topbar">
+      <a class="brand" href="/"><span><b>bt0's Security Blog</b></span></a>
+      <nav class="nav" aria-label="Primary navigation">
+        <a href="/">Home</a><a href="/#archive">Archive</a><a href="/about.html">About</a>
+      </nav>
+    </div>
+  </header>
+  <main class="article-shell">
+    <article class="panel article-card">
+      <header class="article-header">
+        <h1>{{ page.title | escape }}</h1>
+        <div class="article-meta">
+          <time datetime="{{ page.date | date_to_xmlschema }}">{{ page.date | date: "%b %d, %Y" }}</time>
+          <span>{{ page.author | escape }}</span>
+        </div>
+      </header>
+      <div class="article-content">
+        {{ content }}
+      </div>
+    </article>
+  </main>
+</body>
+</html>
