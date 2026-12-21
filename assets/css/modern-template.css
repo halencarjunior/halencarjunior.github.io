@@ -275,6 +275,10 @@ a {
   padding: 18px 0;
 }
 
+.featured-content:only-child {
+  grid-column: 1 / -1;
+}
+
 .tag {
   display: inline-flex;
   color: var(--cyan);
@@ -657,6 +661,7 @@ a {
 
 .article-content code {
   color: #ffd35a;
+  overflow-wrap: anywhere;
 }
 
 .article-content pre code {
@@ -701,6 +706,18 @@ a {
   border-left: 3px solid var(--cyan);
   background: rgba(156, 255, 54, 0.05);
   color: #d9e8c4;
+}
+
+.article-content .hardware-warning {
+  margin-bottom: 24px;
+  padding: 16px 20px;
+  border-left: 3px solid var(--danger);
+  background: rgba(255, 178, 77, 0.07);
+}
+
+.hardware-warning strong {
+  display: block;
+  color: var(--danger);
 }
 
 .article-content .adsbygoogle {

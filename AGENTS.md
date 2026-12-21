@@ -6,6 +6,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 - Jekyll site using `jekyll-theme-hacker`, hosted on GitHub Pages at humbertojunior.com.br
 - Author: Humberto Jr (bt0)
 - All new posts must be written in English
+- For posts that guide readers through hardware procedures, put `{% include hardware-warning.html %}` at the start of the article. Keep any device-specific risks above the steps they affect.
 
 ## Post File Format
 - Posts are `.html` files (not `.md`), with Jekyll front matter followed by HTML content
