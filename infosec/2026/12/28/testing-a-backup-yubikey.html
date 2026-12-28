@@ -1,0 +1,136 @@
+---
+layout: post
+title: "How to Test a Backup YubiKey for Passkeys, Git, GPG and KeePassXC"
+date: 2026-12-28 17:02:00 -0300
+categories: infosec
+tags: yubikey fido2 passkeys openpgp git gnupg keepassxc recovery
+author: Humberto Jr (bt0)
+description: "Unplug your daily YubiKey and test the spare. Sign in to Google, verify a Git signature, decrypt a file and reopen your latest KeePassXC vault."
+---
+{% include hardware-warning.html %}
+
+<p>Your spare YubiKey gets you into Gmail. You download a backup of your KeePassXC database, enter the right password and touch the same key. The vault stays locked. How did the spare pass one test and fail the other?</p>
+
+<p>Google can accept two independent passkeys. KeePassXC needs both devices to produce the <em>same</em> response to a given challenge. If you clicked the random secret generator once on each key, the two secrets differ. Only the key you used to set up the vault will work.</p>
+
+<p>I turned the setup notes and screenshots in <a href="https://github.com/Opsek/Yubikeys-cheatsheet/tree/58657ff80654cd7384e0ae0300421b36e8fb7685">Opsek's YubiKeys cheatsheet</a> into a recovery drill. Call the key you carry <strong>A</strong> and the spare <strong>B</strong>. Keep A within reach, but unplug it for every test of B. Use disposable data until both keys pass.</p>
+
+<div class="table-wrap" role="region" aria-label="What to set up and test on the spare YubiKey" tabindex="0">
+  <table>
+    <thead>
+      <tr><th scope="col">Task</th><th scope="col">What B needs</th><th scope="col">Evidence it works</th></tr>
+    </thead>
+    <tbody>
+      <tr><th scope="row"><a href="#google">Google sign-in</a></th><td>Its own FIDO2 passkey on the account</td><td>A fresh sign-in using B</td></tr>
+      <tr><th scope="row"><a href="#git">Git signing</a></th><td>Its own OpenPGP signing key</td><td>A valid commit signature with B's fingerprint</td></tr>
+      <tr><th scope="row"><a href="#files">File recovery</a></th><td>An encryption key included as a recipient when the file was encrypted</td><td>A byte-for-byte match with the original</td></tr>
+      <tr><th scope="row"><a href="#keepassxc">KeePassXC</a></th><td>The same challenge-response secret as A</td><td>The latest saved entry after closing and reopening the vault</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h2>Check the hardware before changing anything</h2>
+<p>These examples use two standard YubiKey 5 Series devices over USB, <a href="https://www.yubico.com/products/yubico-authenticator/">Yubico Authenticator</a>, the <a href="https://docs.yubico.com/software/yubikey/tools/ykman/intro.html">ykman CLI</a> and a Bash shell on macOS or Linux. If you have a <a href="https://www.yubico.com/products/security-key/">Security Key Series</a> device, you can do the FIDO test. The other exercises need OpenPGP or programmable OTP slots.</p>
+
+<p>Connect one key at a time. For a new device, you can run <a href="https://www.yubico.com/genuine/">Yubico's authenticity check</a>. Read the model, firmware and enabled applications with <code>ykman info</code>. Run the remaining commands for the applications available on that device.</p>
+<pre><code>ykman info
+ykman fido info
+ykman openpgp info
+ykman otp info</code></pre>
+<p>The <a href="https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-apps-index.html">applications store credentials separately</a>. OATH holds accounts for codes such as TOTP. The OTP application has two programmable slots. KeePassXC uses one of them. PIV handles smart-card certificates, as in the <a href="/infosec/2026/12/21/post-quantum-ssh-keys-on-yubikey.html">earlier SSH guide</a>. USB and NFC describe how you connect to the device.</p>
+
+<h2 id="google">1. Sign in to Google with B alone</h2>
+<p><strong>Keep a signed-in browser open and your recovery options available.</strong> Repeated wrong PINs can block FIDO. A <a href="https://docs.yubico.com/software/yubikey/tools/ykman/FIDO_Commands.html">FIDO reset</a> invalidates existing FIDO credentials on that key, including U2F registrations. Stop if you are unsure of the PIN.</p>
+<ol>
+  <li>For each new key, open <a href="https://docs.yubico.com/software/yubikey/tools/authenticator/auth-guide/fido2.html">Passkeys in Yubico Authenticator</a> and choose <strong>Set PIN</strong>. Follow the requirements shown for that key.</li>
+  <li>Open <a href="https://myaccount.google.com/signinoptions/passkeys">Passkeys and security keys</a> in your Google account. Choose <strong>Create a passkey</strong>, then <strong>Use another device</strong> and select the physical security key. Complete the prompts with A.</li>
+  <li>Unplug A and repeat with B. Give the registrations distinct names, such as <em>Daily</em> and <em>Spare</em>. Skip any key you already registered as a passkey.</li>
+  <li>In a separate, signed-out browser profile, sign in using the external security key. If the browser offers a phone or a passkey saved on the computer, explicitly select B. Repeat with A alone.</li>
+</ol>
+<p><a href="https://support.google.com/accounts/answer/13548313?hl=en">Google says a new passkey can take up to seven days to become available for sign-in</a>. Leave existing access in place until both tests succeed.</p>
+<p>A touch tells the key someone is present. A PIN can verify the user. A legacy U2F second-factor login can succeed with a touch alone. Check <a href="https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-apps-fido.html">the user verification policy</a> before changing it. The <code>toggle-always-uv</code> command in the cheatsheet flips the current setting, so running it twice undoes the change.</p>
+
+<h2 id="git">2. Sign a Git commit and check which key signed it</h2>
+<p>For the next two tests, use Git and GnuPG with a separate OpenPGP identity on each card. Check each card first. Record the full fingerprints for signing and encryption under A and B. In the key listing, also note the primary fingerprint under <code>pub</code>. You will need it to export the public certificate.</p>
+<pre><code>gpg --card-status
+gpg --list-keys --with-subkey-fingerprint</code></pre>
+
+<h3>If the OpenPGP slots are empty</h3>
+<p><strong>Skip generation on a provisioned card.</strong> Replacing a key can cost you access to encrypted files. An OpenPGP reset erases all its keys. If GnuPG offers to overwrite a key, cancel. The OpenPGP user and admin PINs are separate from the FIDO PIN.</p>
+<p>On a fresh card, change both factory PINs using the interactive prompts. Then open GnuPG's card editor.</p>
+<pre><code>ykman openpgp access change-pin
+ykman openpgp access change-admin-pin
+gpg --card-edit</code></pre>
+<p>At the card prompt, enter <code>admin</code>. Use <code>key-attr</code> to review the algorithms. On <a href="https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-apps-openpgp.html">compatible cards</a>, the cheatsheet uses Ed25519 for signing and authentication and Curve25519 for encryption. Choose by name because menu numbers vary.</p>
+<p>Before entering <code>generate</code>, decide how you will recover encrypted data. If GnuPG offers an <a href="https://gnupg.org/howtos/card-howto/en/ch03s03.html">off-card backup of the encryption key</a>, protect any copy you make offline. Without a backup, a file addressed only to A can become unreadable if you lose A. The next exercise gives B its own way to decrypt new files.</p>
+<p>Complete generation with the email you use for commits, enter <code>quit</code> and check the fingerprints again. Repeat on the second blank card. Keep a copy of both public certificates for use on a replacement computer.</p>
+
+<h3>Require a touch for each operation</h3>
+<p>On each card, the following <a href="https://docs.yubico.com/software/yubikey/tools/ykman/OpenPGP_Commands.html">touch policies</a> cover signing and decryption separately. These settings also affect other programs that use those slots. Use <code>on</code> for this exercise. A <code>fixed</code> policy requires deleting the corresponding private key to disable it.</p>
+<pre><code>ykman openpgp keys set-touch sig on
+ykman openpgp keys set-touch enc on
+ykman openpgp info</code></pre>
+<p>Check that both policies read <code>On</code>. Touch the key only when you initiated the operation. The key has no display to show you which commit you are about to sign.</p>
+
+<h3>Make a throwaway commit</h3>
+<p>Start in a new, empty directory with only B plugged in. Replace the name, email and <code>B_SIGN_FPR</code> with your details and B's full signing fingerprint, without spaces. Keep the exclamation mark inside the quotes. It tells <a href="https://gnupg.org/documentation/manuals/gnupg/Specify-a-User-ID.html">GnuPG to use that exact key</a>.</p>
+<pre><code>git init
+git config --local user.name "Example Developer"
+git config --local user.email "dev@example.org"
+git config --local gpg.format openpgp
+git commit --allow-empty -S'B_SIGN_FPR!' -m "Test spare key"
+git verify-commit HEAD
+git log -1 --format='%GF'</code></pre>
+<p><a href="https://git-scm.com/docs/git-verify-commit"><code>git verify-commit</code></a> should succeed. Compare <a href="https://git-scm.com/docs/pretty-formats">the fingerprint printed by <code>%GF</code></a> with B's signature slot. The <code>-S</code> selection applies to this commit, so your usual signing key stays in place.</p>
+<p>For recovery on another machine and for GitHub verification, export each <em>public</em> certificate using its primary fingerprint. Replace <code>B_PRIMARY_FPR</code> below and repeat for A with a different filename.</p>
+<pre><code>gpg --armor --output spare-public.asc --export B_PRIMARY_FPR</code></pre>
+<p>If you use GitHub, <a href="https://docs.github.com/en/authentication/managing-commit-signature-verification/adding-a-gpg-key-to-your-github-account">add both public keys to your account</a>. The <a href="https://docs.github.com/en/authentication/troubleshooting-commit-signature-verification/using-a-verified-email-address-in-your-gpg-key">committer's email</a> must match an identity on the signing key and a verified address on your account. A successful local check alone cannot confirm that match.</p>
+
+<h2 id="files">3. Decrypt the same file with either key</h2>
+<p>Suppose you encrypted an archive on Monday for A and generated B on Friday. Friday's setup leaves Monday's archive untouched. While A still works, make a new encrypted copy for both recipients and verify it before retiring the old one.</p>
+<p>In a fresh directory, use the full <strong>encryption</strong> fingerprints from the two cards for <code>A_ENC_FPR</code> and <code>B_ENC_FPR</code>. Match them to the subkeys marked <code>[E]</code> in your public keyring. With both public certificates available you can unplug both devices for this step.</p>
+<pre><code>printf '%s\n' 'Recovery drill 01' &gt; drill.txt
+gpg --output drill.gpg --encrypt \
+    --recipient 'A_ENC_FPR!' \
+    --recipient 'B_ENC_FPR!' drill.txt</code></pre>
+<p>GnuPG lets <a href="https://gnupg.org/gph/en/manual.html">each recipient decrypt independently</a>. Keep the original test file and the encrypted file. Plug in B alone and run the following commands.</p>
+<pre><code>gpg --card-status
+gpg --output from-b.txt --decrypt drill.gpg &amp;&amp; \
+    cmp drill.txt from-b.txt &amp;&amp; echo 'B recovered the file'</code></pre>
+<p>Check that the card reports B's fingerprint and requests a touch. The message prints only if decryption succeeds and the two files match. Repeat with A alone, changing both occurrences of <code>from-b.txt</code> and the success message. Keep the ciphertext identical for both tests.</p>
+<p>If GnuPG insists on A, try B in a fresh user profile on a trusted computer. Copy over <code>spare-public.asc</code>, <code>drill.txt</code> and <code>drill.gpg</code>. Run <code>gpg --import spare-public.asc</code>, insert B and repeat the test. This also checks that you can recover without the original machine's keyring.</p>
+
+<blockquote><strong>Test results.</strong> With Git 2.56.1 and GnuPG 2.4.9, two disposable software keys in separate keyrings each recovered the same file byte for byte. Git reported B's signing fingerprint. When the recipient list contained only A, B returned <code>No secret key</code>. Check PIN and touch behavior separately on your hardware.</blockquote>
+
+<h2 id="keepassxc">4. Open the latest KeePassXC database with B</h2>
+<p>KeePassXC uses the YubiKey's <strong>OTP application in HMAC-SHA1 challenge-response mode</strong>. The vault supplies a challenge and the device computes a response using its stored secret. KeePassXC combines that response with your other database credentials. As the <a href="https://keepassxc.org/docs/">KeePassXC FAQ</a> explains, each save changes the challenge. Two keys holding the same secret can answer the new challenge equally well.</p>
+
+<p><strong>Check both slots before writing anything.</strong> Overwriting a slot can lock you out of another service or database. The example assumes slot 2 is empty on both keys. If A already opens a real vault, leave its slot alone. Use the original protected secret to provision B. If you no longer have that secret, keep A available and test a migration on a separate database copy using fresh, unused slots.</p>
+
+<h3>Set up a new pair</h3>
+<ol>
+  <li>In Yubico Authenticator, check <strong>Toggle applications</strong> and confirm that <a href="https://github.com/Opsek/Yubikeys-cheatsheet/blob/58657ff80654cd7384e0ae0300421b36e8fb7685/keepassxc-toggle-applications-otp.png">Yubico OTP is enabled over USB</a>. Under <strong>Slots</strong>, choose the free slot and <strong>Challenge-response</strong>.</li>
+  <li>On A, use <a href="https://docs.yubico.com/software/yubikey/tools/authenticator/auth-guide/yubico-otp.html">the random generator</a> to create a 40-character hexadecimal secret. Enable <strong>Require touch</strong>. Before saving, follow KeePassXC's recommendation to keep a protected offline copy of the secret, separate from the database and master password. You cannot read the secret back from the slot.</li>
+  <li>Save A's configuration. Plug in B and enter the <strong>same secret</strong>. Enable touch and save. Anyone with the secret can provision another key, so keep it out of screenshots, shell history and synced clipboards.</li>
+  <li>In KeePassXC, create a database named <code>recovery-drill.kdbx</code>. Set a strong master password. The <a href="https://github.com/Opsek/Yubikeys-cheatsheet/blob/58657ff80654cd7384e0ae0300421b36e8fb7685/keepassxc-encryption-settings.png">example settings</a> show KDBX 4, ChaCha20 and Argon2id. Test the memory and time settings on the least powerful device you use to open the vault.</li>
+  <li>With A connected, choose <strong>Add additional protection</strong>, then <strong>Add Challenge-Response</strong>. Select the programmed slot. Opsek's <a href="https://github.com/Opsek/Yubikeys-cheatsheet/blob/58657ff80654cd7384e0ae0300421b36e8fb7685/keepassxc-add-challenge-response-slot2.png">slot selector</a> shows <em>Slot 2, Press</em>. Touch A when prompted and save the file.</li>
+</ol>
+
+<h3>Make the two keys take turns</h3>
+<ol>
+  <li>With A, add a dummy entry named <code>saved-with-A</code>. Save, close the database completely and unplug A.</li>
+  <li>Connect B. Open that exact file with the master password and B's slot. Touch B and look for <code>saved-with-A</code>.</li>
+  <li>Rename the entry <code>saved-with-B</code>, save and close. Switch back to A and check that you see the new name.</li>
+</ol>
+<p>If B is missing from the selector, check the USB OTP interface and whether the operating system lets KeePassXC access the device. If B appears but the vault stays locked, confirm the password, slot and file version with A before changing anything. Back up the <code>.kdbx</code> file too. Even with both keys, you still need the database itself.</p>
+
+<h2>When the PIN prompt disappears</h2>
+<p>First check whether <code>gpg --card-status</code> sees the right card. If it does, check which GnuPG installation and configuration directory your shell uses. In a terminal session, <a href="https://www.gnupg.org/documentation/manuals/gnupg/Invoking-GPG_002dAGENT.html">point GnuPG at the current terminal</a>.</p>
+<pre><code>command -v gpg
+gpgconf --list-dirs homedir
+export GPG_TTY="$(tty)"</code></pre>
+<p>On macOS, Opsek describes a stalled prompt during <code>gpg --card-edit</code>. If you expect a graphical dialog, check <code>gpg.conf</code> for <code>pinentry-mode loopback</code>. That option <a href="https://www.gnupg.org/documentation/manuals/gnupg/GPG-Esoteric-Options.html">routes prompts back to the calling program</a>. Back up your settings before changing them. For a Homebrew setup, follow the <a href="https://formulae.brew.sh/formula/pinentry-mac">pinentry-mac instructions</a>, keep one <code>pinentry-program</code> entry in <code>gpg-agent.conf</code> and restart the agent after other GPG operations finish.</p>
+
+<h2>What to put next to the spare</h2>
+<p>Write down the test date, account labels, public fingerprints, vault filename and slot number. Keep the public certificates with your recovery instructions. Keep PINs, the HMAC secret and the master password separate from that note. Store B away from A.</p>
+<p>If your laptop disappeared along with A tonight, could you retrieve the vault backup without looking up a password inside it? Try that sequence once from a second trusted machine before putting B away. It catches a circular dependency that four successful tests on your everyday laptop can miss.</p>
